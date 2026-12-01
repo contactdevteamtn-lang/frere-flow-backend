@@ -866,6 +866,25 @@ function tripBoxBalance(s, trip) {
   for (const r of map.values()) r.remaining = r.loaded - r.given;
   return map;
 }
+function boxesOnRoad(s, typeId) {
+  let enRoute = 0;
+  let perdues = 0;
+  for (const trip of s.marketTrips) {
+    if (!trip.boxes.some((b) => b.typeId === typeId)) continue;
+    const reste = tripBoxBalance(s, trip).get(typeId)?.remaining ?? 0;
+    if (trip.status === "OPEN") enRoute += Math.max(reste, 0);
+    else {
+      const rendu = trip.closing?.boxesReturned.find((b) => b.typeId === typeId)?.quantity ?? reste;
+      perdues += Math.max(reste - rendu, 0);
+    }
+  }
+  return { enRoute, perdues, total: enRoute + perdues };
+}
+function boxesInDepot(s, typeId) {
+  const t = s.packagingTypes.find((x) => x.id === typeId);
+  if (!t) return 0;
+  return t.totalAvailable - packBalance(s, { typeId }).remaining - boxesOnRoad(s, typeId).total;
+}
 function tripTotals(s, trip) {
   const sales = tripSales(s, trip.id);
   const ids = new Set(sales.map((x) => x.id));
@@ -995,6 +1014,15 @@ function createMarketTrip(prev, inp, userId, date) {
   const boxes = inp.boxes.filter(
     (b) => b.typeId && b.quantity > 0 && !isClientBoxType(s, b.typeId)
   );
+  const boxesNeed = /* @__PURE__ */ new Map();
+  for (const b of boxes) boxesNeed.set(b.typeId, (boxesNeed.get(b.typeId) ?? 0) + b.quantity);
+  for (const [typeId, q] of boxesNeed) {
+    const av = boxesInDepot(s, typeId);
+    if (av < q) {
+      const t = s.packagingTypes.find((x) => x.id === typeId);
+      throw new BusinessError(`\u0635\u0646\u0627\u062F\u064A\u0642 \u063A\u064A\u0631 \u0643\u0627\u0641\u064A\u0629 \u0641\u064A \u0627\u0644\u0645\u0633\u062A\u0648\u062F\u0639: ${t?.name} (${av} \u0645\u062A\u0648\u0641\u0631\u0629)`);
+    }
+  }
   s.marketTrips.unshift({
     id,
     number,
@@ -1088,7 +1116,7 @@ function closeMarketTrip(prev, inp, userId, date) {
   const returns = [];
   let goodsGap = 0;
   for (const [pid, b] of bal) {
-    const q = Math.max(inp.returns.find((r) => r.productId === pid)?.quantity ?? 0, 0);
+    const q = Math.max(inp.returns.find((r) => r.productId === pid)?.quantity ?? b.remaining, 0);
     if (q > b.remaining) {
       const p = s.products.find((x) => x.id === pid);
       throw new BusinessError(`\u0627\u0644\u0643\u0645\u064A\u0629 \u0627\u0644\u0645\u0631\u062A\u062C\u0639\u0629 \u0623\u0643\u0628\u0631 \u0645\u0646 \u0627\u0644\u0645\u062A\u0628\u0642\u064A \u0644\u0644\u0645\u0646\u062A\u062C ${p?.name}`);
@@ -1107,7 +1135,10 @@ function closeMarketTrip(prev, inp, userId, date) {
   let boxesGap = 0;
   const boxesReturned = [];
   for (const [tid, b] of boxBal) {
-    const q = Math.max(inp.boxesReturned.find((r) => r.typeId === tid)?.quantity ?? 0, 0);
+    const q = Math.max(
+      inp.boxesReturned.find((r) => r.typeId === tid)?.quantity ?? Math.max(b.remaining, 0),
+      0
+    );
     boxesGap += q - b.remaining;
     boxesReturned.push({ typeId: tid, quantity: q });
   }
